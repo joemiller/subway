@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+#
+# Send a URL to the subway daemon, which opens it in the browser on the local
+# machine. The URL is the only argument, or is read from stdin.
+
+set -eou pipefail
+
+SOCKET="$HOME/.subway.sock"
+
+main() {
+  local url reply
+
+  case $# in
+    0) url=$(cat) ;;
+    1) url=$1 ;;
+    *) die "usage: ${0##*/} [URL]" ;;
+  esac
+
+  # The daemon closes the connection after its reply, which ends nc. Do not add
+  # -N or -q: the daemon does not need a half-close, -q can end nc before the
+  # reply arrives, and -N means something else in the nc of macOS. -w must be
+  # longer than the slowest reply of the daemon.
+  reply=$(printf '%s\n' "$url" | nc -U -w 20 "$SOCKET") || true
+
+  case $reply in
+    ok) ;;
+    error:*) die "$reply" ;;
+    "") die "no reply from the subway daemon on $SOCKET" ;;
+    *) die "unexpected reply from the subway daemon: $reply" ;;
+  esac
+}
+
+die() {
+  printf 'subway: %s\n' "$1" >&2
+  exit 1
+}
+
+main "$@"

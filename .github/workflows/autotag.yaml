@@ -1,0 +1,81 @@
+name: Autotag
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "**.go"
+      - go.mod
+      - go.sum
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: autotag
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: make test
+
+  release:
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the tag and the release
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # autotag gives a new version even if there is nothing new to release.
+      - name: Refuse a commit that is already released
+        run: |
+          released=$(git tag --contains HEAD --list 'v*')
+          if [[ -n $released ]]; then
+            echo "::error::This commit is already part of: ${released//$'\n'/ }"
+            exit 1
+          fi
+
+      - name: Install autotag
+        env:
+          VERSION: v1.4.3
+          SHA256: 85e7ec97d732800bb838085fd3f2e19b2aa2ee3a8da0db7fd0aaf4113a279f3a
+        run: |
+          curl -fsSLo "$RUNNER_TEMP/autotag" \
+            "https://github.com/autotag-dev/autotag/releases/download/$VERSION/autotag_linux_amd64"
+          echo "$SHA256  $RUNNER_TEMP/autotag" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/autotag"
+
+      # -n only prints the version. gh creates the tag together with the release,
+      # so a failure cannot leave a tag without a release.
+      - name: Get the next version
+        id: version
+        run: |
+          version=$("$RUNNER_TEMP/autotag" -n --scheme=conventional)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "tag=v$version" >>"$GITHUB_OUTPUT"
+
+      - name: Create the tag and the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --generate-notes
